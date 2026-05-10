@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air Draw — Gesture Doodler</title>
+
+<!-- MediaPipe Hands — official CDN, most accurate hand tracking -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<style>
+:root {
+  --bg: #0f0f0f;
+  --surface: #1a1a1a;
+  --border: #2a2a2a;
+  --text: #e0e0e0;
+  --muted: #555;
+  --accent: #4d96ff;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 12px;
+  gap: 14px;
+  min-height: 100vh;
+}
+
+/* ── header ── */
+.header { display: flex; align-items: center; gap: 10px; }
+.header h1 { font-size: 20px; font-weight: 600; letter-spacing: 0.3px; }
+.badge {
+  font-size: 11px; padding: 2px 8px;
+  background: #1a3a1a; color: #6bcb77;
+  border: 1px solid #2a5a2a; border-radius: 20px;
+}
+
+/* ── stage ── */
+#stage {
+  position: relative;
+  width: min(700px, 100vw - 24px);
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border);
+  box-shadow: 0 0 40px rgba(0,0,0,0.6);
+}
+#webcam {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  opacity: 0;
+  pointer-events: none;
+}
+#draw-canvas, #hand-canvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+}
+#hand-canvas { pointer-events: none; }
+
+/* ── cover / splash ── */
+#cover {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 14px;
+  background: linear-gradient(160deg, #0d0d0d 0%, #111 100%);
+  z-index: 20;
+  transition: opacity 0.6s;
+}
+.icon-hand { font-size: 52px; animation: float 3s ease-in-out infinite; }
+@keyframes float {
+  0%,100% { transform: translateY(0); }
+  50%      { transform: translateY(-8px); }
+}
+#cover h2 { font-size: 24px; font-weight: 600; }
+#cover p  { font-size: 13px; color: var(--muted); text-align: center; max-width: 320px; line-height: 1.65; }
+#start-btn {
+  padding: 11px 32px;
+  background: var(--accent); color: #fff;
+  border: none; border-radius: 10px;
+  font-size: 15px; font-weight: 500;
+  cursor: pointer; font-family: inherit;
+  transition: background 0.2s, transform 0.1s;
+}
+#start-btn:hover  { background: #3a7de0; }
+#start-btn:active { transform: scale(0.97); }
+#start-btn:disabled { background: #2a2a2a; color: #555; cursor: not-allowed; }
+
+/* progress */
+#prog-wrap {
+  width: 240px; height: 3px;
+  background: #222; border-radius: 2px;
+  overflow: hidden; display: none;
+}
+#prog-bar {
+  height: 100%; width: 0%;
+  background: var(--accent); border-radius: 2px;
+  transition: width 0.4s ease;
+}
+#prog-label { font-size: 12px; color: #444; display: none; min-height: 16px; }
+#err-box {
+  font-size: 12px; color: #f66;
+  background: #1a0a0a; border: 1px solid #4a1a1a;
+  border-radius: 8px; padding: 8px 14px;
+  max-width: 320px; text-align: center;
+  display: none;
+}
+
+/* ── gesture indicator ── */
+#gesture-pill {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,0.65); backdrop-filter: blur(6px);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 20px; padding: 4px 14px;
+  font-size: 13px; color: #ccc;
+  pointer-events: none; z-index: 5;
+  opacity: 0; transition: opacity 0.2s;
+}
+
+/* ── sensitivity panel ── */
+#sens-panel {
+  position: absolute; top: 12px; right: 12px;
+  background: rgba(0,0,0,0.6); backdrop-filter: blur(6px);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 10px; padding: 8px 12px;
+  font-size: 11px; color: #777;
+  pointer-events: none; z-index: 5;
+  display: none;
+}
+#sens-panel span { color: #aaa; font-weight: 500; }
+
+/* ── toolbar ── */
+#toolbar {
+  display: flex; align-items: center;
+  gap: 10px; flex-wrap: wrap; justify-content: center;
+  width: min(700px, 100vw - 24px);
+}
+.swatch {
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 3px solid transparent; cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s;
+  flex-shrink: 0;
+}
+.swatch.active { border-color: #fff; transform: scale(1.25); }
+.swatch:hover:not(.active) { transform: scale(1.12); }
+.sep { width: 1px; height: 22px; background: var(--border); }
+.lbl { font-size: 12px; color: var(--muted); white-space: nowrap; }
+input[type=range] { width: 90px; accent-color: var(--accent); cursor: pointer; }
+.btn {
+  padding: 6px 13px;
+  background: transparent; color: #bbb;
+  border: 1px solid #333; border-radius: 8px;
+  font-size: 13px; cursor: pointer; font-family: inherit;
+  transition: background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+.btn:hover  { background: #222; }
+.btn.active { background: #222; border-color: #666; color: #fff; }
+
+/* ── status bar ── */
+#statusbar {
+  font-size: 13px; color: var(--muted);
+  min-height: 18px; text-align: center;
+}
+#hint { font-size: 11px; color: #333; text-align: center; }
+
+/* ── smoothing trail canvas ── */
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>✋ Air Draw</h1>
+  <span class="badge">MediaPipe Hands</span>
+</div>
+
+<div id="stage">
+  <video id="webcam" autoplay playsinline muted></video>
+  <canvas id="draw-canvas"></canvas>
+  <canvas id="hand-canvas"></canvas>
+
+  <div id="gesture-pill">✋ Open hand</div>
+  <div id="sens-panel">Confidence: <span id="conf-val">—</span></div>
+
+  <div id="cover">
+    <div class="icon-hand">✋</div>
+    <h2>Air Draw</h2>
+    <p>Draw in the air using just your index finger.<br>
+       Built with MediaPipe Hands for pixel-precise tracking.</p>
+    <button id="start-btn">Enable Camera &amp; Start</button>
+    <div id="prog-wrap"><div id="prog-bar"></div></div>
+    <div id="prog-label"></div>
+    <div id="err-box"></div>
+  </div>
+</div>
+
+<div id="toolbar">
+  <!-- colours -->
+  <div class="swatch active" data-color="#ff6b6b" style="background:#ff6b6b" title="Red"></div>
+  <div class="swatch" data-color="#ff9f43" style="background:#ff9f43" title="Orange"></div>
+  <div class="swatch" data-color="#ffd93d" style="background:#ffd93d" title="Yellow"></div>
+  <div class="swatch" data-color="#6bcb77" style="background:#6bcb77" title="Green"></div>
+  <div class="swatch" data-color="#4d96ff" style="background:#4d96ff" title="Blue"></div>
+  <div class="swatch" data-color="#c77dff" style="background:#c77dff" title="Purple"></div>
+  <div class="swatch" data-color="#ffffff" style="background:#fff;border-color:#444" title="White"></div>
+  <div class="sep"></div>
+  <!-- brush size -->
+  <span class="lbl">Size</span>
+  <input type="range" id="size-slider" min="2" max="32" value="7" step="1">
+  <div class="sep"></div>
+  <!-- smoothing -->
+  <span class="lbl">Smooth</span>
+  <input type="range" id="smooth-slider" min="1" max="9" value="5" step="1">
+  <div class="sep"></div>
+  <button class="btn active" id="btn-draw">Draw</button>
+  <button class="btn" id="btn-erase">Erase</button>
+  <button class="btn" id="btn-clear">Clear</button>
+  <button class="btn" id="btn-save">Save PNG</button>
+</div>
+
+<div id="statusbar">Click "Enable Camera &amp; Start" to begin</div>
+<div id="hint">☝️ Index up = draw &nbsp;·&nbsp; 🤏 Pinch thumb+index = lift pen &nbsp;·&nbsp; ✌️ Two fingers = erase &nbsp;·&nbsp; ✋ Open hand = pause</div>
+
+<script>
+// ── DOM refs ─────────────────────────────────────────────────────────────────
+const video      = document.getElementById('webcam');
+const drawCanvas = document.getElementById('draw-canvas');
+const handCanvas = document.getElementById('hand-canvas');
+const dctx       = drawCanvas.getContext('2d');
+const hctx       = handCanvas.getContext('2d');
+const cover      = document.getElementById('cover');
+const statusEl   = document.getElementById('statusbar');
+const gesturePill= document.getElementById('gesture-pill');
+const sensPanel  = document.getElementById('sens-panel');
+const confVal    = document.getElementById('conf-val');
+const progWrap   = document.getElementById('prog-wrap');
+const progBar    = document.getElementById('prog-bar');
+const progLabel  = document.getElementById('prog-label');
+const errBox     = document.getElementById('err-box');
+
+// ── state ────────────────────────────────────────────────────────────────────
+let W = 700, H = 394;
+let color     = '#ff6b6b';
+let brushSize = 7;
+let smoothing = 5;       // 1–9 (higher = more smoothing)
+let mode      = 'draw';  // 'draw' | 'erase'
+let running   = false;
+
+// Smoothing buffers
+const HIST = 12;
+let xBuf = [], yBuf = [];
+let lastDrawX = null, lastDrawY = null;
+
+// Gesture debounce
+let gestureLabel  = '';
+let gesturePillTO = null;
+
+// ── canvas init ───────────────────────────────────────────────────────────────
+function initCanvas() {
+  const stage = document.getElementById('stage');
+  W = stage.clientWidth;
+  H = stage.clientHeight;
+  drawCanvas.width  = W; drawCanvas.height  = H;
+  handCanvas.width  = W; handCanvas.height  = H;
+  dctx.fillStyle = '#000';
+  dctx.fillRect(0, 0, W, H);
+}
+initCanvas();
+window.addEventListener('resize', () => {
+  const imgData = dctx.getImageData(0, 0, W, H);
+  initCanvas();
+  dctx.putImageData(imgData, 0, 0);
+});
+
+// ── smoothing: exponential weighted moving average ────────────────────────────
+function smooth(buf, val, factor) {
+  buf.push(val);
+  if (buf.length > HIST) buf.shift();
+  // weighted average — recent values weigh more
+  let wSum = 0, total = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const w = Math.pow(factor / 10, buf.length - 1 - i);
+    total += buf[i] * w;
+    wSum  += w;
+  }
+  return total / wSum;
+}
+
+// ── gesture detection ─────────────────────────────────────────────────────────
+function landmarkToPixel(lm) {
+  // lm is normalised [0-1]; flip X because we mirror
+  return { x: (1 - lm.x) * W, y: lm.y * H };
+}
+
+function tipUp(lms, tip, pip) {
+  return lms[tip].y < lms[pip].y - 0.02; // small deadzone for stability
+}
+
+function dist2D(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function isPinch(lms) {
+  // thumb tip (4) to index tip (8) — normalised distance
+  return dist2D(lms[4], lms[8]) < 0.07;
+}
+
+function countFingersUp(lms) {
+  const tips = [8, 12, 16, 20];
+  const pips = [6, 10, 14, 18];
+  return tips.filter((t, i) => tipUp(lms, t, pips[i])).length;
+}
+
+// ── drawing helpers ───────────────────────────────────────────────────────────
+function stroke(x1, y1, x2, y2, c, w) {
+  dctx.beginPath();
+  dctx.strokeStyle = c;
+  dctx.lineWidth   = w;
+  dctx.lineCap     = 'round';
+  dctx.lineJoin    = 'round';
+  dctx.moveTo(x1, y1);
+  dctx.lineTo(x2, y2);
+  dctx.stroke();
+}
+
+function showGesture(label) {
+  if (label === gestureLabel) return;
+  gestureLabel = label;
+  gesturePill.textContent = label;
+  gesturePill.style.opacity = '1';
+  clearTimeout(gesturePillTO);
+  gesturePillTO = setTimeout(() => { gesturePill.style.opacity = '0'; }, 1800);
+}
+
+// ── hand canvas overlay ───────────────────────────────────────────────────────
+function drawHandOverlay(lms, tipPx, isDrawing) {
+  hctx.clearRect(0, 0, W, H);
+
+  // skeleton connections
+  const CONNECTIONS = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],[0,17]
+  ];
+  hctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  hctx.lineWidth = 1;
+  for (const [a, b] of CONNECTIONS) {
+    const pa = landmarkToPixel(lms[a]);
+    const pb = landmarkToPixel(lms[b]);
+    hctx.beginPath();
+    hctx.moveTo(pa.x, pa.y);
+    hctx.lineTo(pb.x, pb.y);
+    hctx.stroke();
+  }
+
+  // joints
+  for (let i = 0; i < lms.length; i++) {
+    const p = landmarkToPixel(lms[i]);
+    hctx.beginPath();
+    hctx.arc(p.x, p.y, i === 8 ? 0 : 2.5, 0, Math.PI * 2);
+    hctx.fillStyle = 'rgba(255,255,255,0.25)';
+    hctx.fill();
+  }
+
+  // cursor ring at index tip
+  const r = brushSize / 2 + 7;
+  hctx.beginPath();
+  hctx.arc(tipPx.x, tipPx.y, r, 0, Math.PI * 2);
+  hctx.strokeStyle = isDrawing ? color : 'rgba(255,255,255,0.5)';
+  hctx.lineWidth = 2;
+  hctx.setLineDash(isDrawing ? [] : [4, 3]);
+  hctx.stroke();
+  hctx.setLineDash([]);
+
+  // centre dot
+  hctx.beginPath();
+  hctx.arc(tipPx.x, tipPx.y, 3.5, 0, Math.PI * 2);
+  hctx.fillStyle = isDrawing ? color : '#fff';
+  hctx.fill();
+}
+
+// ── MediaPipe result handler ──────────────────────────────────────────────────
+function onResults(results) {
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    hctx.clearRect(0, 0, W, H);
+    lastDrawX = null; lastDrawY = null;
+    xBuf = []; yBuf = [];
+    statusEl.textContent = '👀 Show your hand to the camera';
+    return;
+  }
+
+  const lms  = results.multiHandLandmarks[0];
+  const conf = results.multiHandedness?.[0]?.score ?? 1;
+  confVal.textContent = Math.round(conf * 100) + '%';
+
+  // raw tip pixel
+  const rawTip = landmarkToPixel(lms[8]);
+
+  // smooth with EWMA — amount controlled by slider (1=raw, 9=very smooth)
+  const factor = 10 - smoothing; // invert so higher slider = more smooth
+  const sx = smooth(xBuf, rawTip.x, factor);
+  const sy = smooth(yBuf, rawTip.y, factor);
+  const tipPx = { x: sx, y: sy };
+
+  // detect gestures
+  const pinch   = isPinch(lms);
+  const idxUp   = tipUp(lms, 8, 6);
+  const midUp   = tipUp(lms, 12, 10);
+  const fingersUp = countFingersUp(lms);
+
+  let isDrawing = false;
+
+  if (pinch) {
+    // PINCH — lift pen
+    lastDrawX = null; lastDrawY = null;
+    showGesture('🤏 Pen lifted');
+    statusEl.textContent = '🤏 Pinching — pen lifted';
+
+  } else if (fingersUp >= 4) {
+    // OPEN HAND — pause
+    lastDrawX = null; lastDrawY = null;
+    showGesture('✋ Paused');
+    statusEl.textContent = '✋ Open hand — paused';
+
+  } else if (idxUp && midUp && fingersUp === 2) {
+    // TWO FINGERS — erase
+    if (lastDrawX !== null) {
+      stroke(lastDrawX, lastDrawY, tipPx.x, tipPx.y, '#000', brushSize * 6);
+    }
+    lastDrawX = tipPx.x; lastDrawY = tipPx.y;
+    showGesture('✌️ Erasing');
+    statusEl.textContent = '✌️ Two fingers — erasing';
+
+  } else if (idxUp && fingersUp === 1) {
+    // ONE FINGER — draw or erase depending on mode
+    isDrawing = true;
+    if (lastDrawX !== null) {
+      if (mode === 'erase') {
+        stroke(lastDrawX, lastDrawY, tipPx.x, tipPx.y, '#000', brushSize * 6);
+      } else {
+        stroke(lastDrawX, lastDrawY, tipPx.x, tipPx.y, color, brushSize);
+      }
+    }
+    lastDrawX = tipPx.x; lastDrawY = tipPx.y;
+    statusEl.textContent = mode === 'erase' ? '🧹 Erasing...' : '✏️ Drawing...';
+
+  } else {
+    // any other gesture — lift pen
+    lastDrawX = null; lastDrawY = null;
+    statusEl.textContent = '✋ Hand detected — raise index finger to draw';
+  }
+
+  drawHandOverlay(lms, tipPx, isDrawing);
+}
+
+// ── start MediaPipe ───────────────────────────────────────────────────────────
+document.getElementById('start-btn').addEventListener('click', async () => {
+  const btn = document.getElementById('start-btn');
+  btn.disabled = true; btn.textContent = 'Loading…';
+  progWrap.style.display = 'block';
+  progLabel.style.display = 'block';
+  errBox.style.display = 'none';
+
+  function setP(pct, msg) {
+    progBar.style.width = pct + '%';
+    progLabel.textContent = msg;
+  }
+
+  try {
+    setP(10, 'Requesting camera…');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
+    });
+    video.srcObject = stream;
+    await video.play();
+    setP(30, 'Camera ready. Initialising MediaPipe Hands…');
+
+    const hands = new Hands({
+      locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands:           1,
+      modelComplexity:       1,      // 0=lite 1=full — use full for accuracy
+      minDetectionConfidence: 0.75,
+      minTrackingConfidence:  0.65,
+    });
+
+    hands.onResults(onResults);
+    setP(60, 'Model configured. Starting camera loop…');
+
+    const camera = new Camera(video, {
+      onFrame: async () => { await hands.send({ image: video }); },
+      width: 1280, height: 720
+    });
+
+    setP(85, 'Warming up model (first few seconds)…');
+    await camera.start();
+    setP(100, 'Ready!');
+
+    setTimeout(() => {
+      cover.style.opacity = '0';
+      setTimeout(() => { cover.style.display = 'none'; }, 600);
+      sensPanel.style.display = 'block';
+    }, 600);
+
+    statusEl.textContent = '✅ Ready! Raise your index finger to draw.';
+    running = true;
+
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'Retry';
+    setP(0, '');
+    errBox.textContent = '❌ ' + e.message;
+    errBox.style.display = 'block';
+    statusEl.textContent = 'Error — check the message above.';
+    console.error(e);
+  }
+});
+
+// ── toolbar ───────────────────────────────────────────────────────────────────
+document.querySelectorAll('.swatch').forEach(sw => {
+  sw.addEventListener('click', () => {
+    document.querySelectorAll('.swatch').forEach(x => x.classList.remove('active'));
+    sw.classList.add('active');
+    color = sw.dataset.color;
+    if (mode === 'erase') {
+      mode = 'draw';
+      document.getElementById('btn-draw').classList.add('active');
+      document.getElementById('btn-erase').classList.remove('active');
+    }
+  });
+});
+
+document.getElementById('size-slider').addEventListener('input', e => {
+  brushSize = +e.target.value;
+});
+
+document.getElementById('smooth-slider').addEventListener('input', e => {
+  smoothing = +e.target.value;
+  xBuf = []; yBuf = []; // reset buffer on change
+});
+
+document.getElementById('btn-draw').addEventListener('click', () => {
+  mode = 'draw';
+  document.getElementById('btn-draw').classList.add('active');
+  document.getElementById('btn-erase').classList.remove('active');
+});
+
+document.getElementById('btn-erase').addEventListener('click', () => {
+  mode = 'erase';
+  document.getElementById('btn-erase').classList.add('active');
+  document.getElementById('btn-draw').classList.remove('active');
+});
+
+document.getElementById('btn-clear').addEventListener('click', () => {
+  dctx.fillStyle = '#000';
+  dctx.fillRect(0, 0, W, H);
+  lastDrawX = null; lastDrawY = null;
+});
+
+document.getElementById('btn-save').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = drawCanvas.toDataURL('image/png');
+  a.download = 'air-draw-' + Date.now() + '.png';
+  a.click();
+});
+</script>
+</body>
+</html>
